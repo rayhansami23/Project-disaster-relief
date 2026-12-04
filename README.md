@@ -1,6 +1,8 @@
-# Relief Resource Ledger
+# A.T.L.A.S.
 
-Relief Resource Ledger tracks emergency food supplies held at warehouses and allocated to relief partners during a fictional disaster response. The local web application includes five SQL reports and a form for assigning pounds from a receipt lot to a delivery. Its sample records are fictional.
+**Allocation and Tracking for Logistics, Aid, and Supplies**
+
+A.T.L.A.S. tracks emergency food supplies held at warehouses and allocated to relief partners during a fictional disaster response. The local web application includes five SQL reports and a form for assigning pounds from a receipt lot to a delivery. Its sample records are fictional.
 
 ![Available receipt lots report showing remaining emergency food stock by warehouse](docs/available-lots.png)
 
@@ -69,3 +71,5 @@ This course prototype runs on `127.0.0.1` and uses fictional records. The bundle
 | `planner.py` | Whole-pound shortage allocation and source lot assignment |
 | `database.sql` | SQLite schema, constraints, indexes, triggers and initial data |
 | `static/ledger.css` | Responsive layout and styling |
+
+[Photograph credits and public-domain source records](docs/photo-credits.md).

@@ -1,6 +1,8 @@
-"""Local web interface for the Relief Resource Ledger SQLite database."""
+"""Local web interface for the A.T.L.A.S. SQLite database."""
 
 import argparse
+import json
+import coordination
 from functools import partial
 from html import escape
 import hmac
@@ -16,11 +18,24 @@ import store
 
 
 PROJECT = Path(__file__).resolve().parent
-STYLESHEET = PROJECT / "static" / "ledger.css"
+SCENES = {
+    "Allocation": "Divide available stock among delivery requests.",
+    "Tracking": "Follow a receipt lot from the warehouse to its delivery partner.",
+    "Logistics": "Coordinate warehouses, loads, and deliveries.",
+    "Aid": "See which relief partners received assistance.",
+    "Supplies": "Check which emergency food lots are available.",
+}
+STATIC_FILES = {
+    "/static/ledger.css": "text/css; charset=utf-8",
+    "/static/community.js": "text/javascript; charset=utf-8",
+    "/static/status.js": "text/javascript; charset=utf-8",
+    "/static/initials.js": "text/javascript; charset=utf-8",
+    **{f"/static/scenes/{word.lower()}.webp": "image/webp" for word in SCENES},
+}
 PAGE_SIZE = 6
 CONFIRMATION_COOKIE = "relief_allocation"
 CONTENT_POLICY = (
-    "default-src 'none'; style-src 'self'; img-src 'self' data:; "
+    "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self' https://overpass-api.de https://api.open-meteo.com https://api.weather.gov; img-src 'self' data:; "
     "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 )
 REPORT_NAV = {
@@ -54,19 +69,36 @@ def page(title, body, active):
         current = ' aria-current="page"' if active == key else ""
         return f'<a href="{address}"{current}>{label}</a>'
 
+    initials = "".join(
+        f'<button type="button" data-scene="{word.lower()}" data-caption="{caption}" '
+        f'aria-label="{word}" aria-expanded="false" aria-controls="scene-preview">{word[0]}.</button>'
+        for word, caption in SCENES.items()
+    )
     nav = (link("Reports", "/reports/stock", "reports")
            + link("Plan allocations", "/planner", "planner")
            + link("Record allocation", "/allocations/new", "allocate"))
+    if active == "community":
+        nav = link("Choose role", "/", "community")
+    else:
+        nav = link("Choose role", "/", "community") + nav
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{h(title)} · Relief Resource Ledger</title>
-<link rel="icon" href="data:,"><link rel="stylesheet" href="/static/ledger.css"></head>
+<title>{h(title)} · A.T.L.A.S.</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/static/ledger.css"><script defer src="/static/initials.js"></script><script defer src="/static/status.js"></script></head>
 <body><a class="skip" href="#main">Skip to content</a>
-<header class="masthead"><div class="shell header-inner">
-<a class="brand" href="/reports/stock">Relief Resource Ledger</a>
+<header class="masthead"><div class="status-bar" hidden><div class="shell status-inner">
+<span>Local time <time id="clock"></time></span>
+<span class="weather-group"><span id="weather">Beaumont, TX · Loading weather…</span>
+<button type="button" id="locate">Use my location</button>
+<a href="https://open-meteo.com/" aria-label="Weather data by Open-Meteo">Open-Meteo</a></span>
+<a id="hazard" href="https://www.weather.gov/">Checking NWS alerts…</a></div></div><div class="brand-row"><div class="shell header-inner">
+<div class="brand"><a class="brand-radar" href="/" aria-label="A.T.L.A.S. home"></a>
+<div class="initials" role="group" aria-label="Explore A.T.L.A.S.">{initials}
+<div id="scene-preview" hidden><strong></strong><p></p></div></div>
+<span class="brand-subtitle">Disaster relief logistics</span></div>
 <nav class="primary-nav" aria-label="Main navigation">{nav}</nav>
-</div></header>
+</div></div></header>
 {body}</body></html>"""
 
 
@@ -90,8 +122,7 @@ def positive_id(text, label):
     return value
 
 
-def pager(slug, chosen, count, current_page):
-    last_page = max(1, (count + PAGE_SIZE - 1) // PAGE_SIZE)
+def pager(slug, chosen, count, current_page, last_page):
     first_row = (current_page - 1) * PAGE_SIZE + 1
     last_row = min(current_page * PAGE_SIZE, count)
     summary = f"{count} {'row' if count == 1 else 'rows'}"
@@ -136,41 +167,21 @@ def result_table(columns, rows, *, table_id="results"):
             f'<thead><tr>{headers}</tr></thead><tbody>{records}</tbody></table></div>')
 
 
-def database_summary(counts, weights):
-    rows = "".join(
-        f'<tr><th scope="row">{h(name)}</th><td class="numeric">{count:,}</td></tr>'
-        for name, count in counts.items()
-    )
-    totals = "".join(
-        f'<div><dt>{label}</dt><dd>{weights[key]:,} lb</dd></div>'
-        for key, label in (("received_lb", "Received"), ("allocated_lb", "Allocated"),
-                           ("available_lb", "Available"))
-    )
-    return f"""<details class="query db-summary"><summary>Database summary</summary>
-<div class="summary-grid"><table><caption>Rows by table</caption>
-<thead><tr><th scope="col">Table</th><th class="numeric" scope="col">Rows</th></tr></thead>
-<tbody>{rows}</tbody></table><section aria-labelledby="weight-heading">
-<h2 id="weight-heading">Weight across all warehouses</h2><dl>{totals}</dl></section></div></details>"""
-
-
 def report_page(db_path, slug, query, *, allocation_saved=False):
     report = store.REPORTS[slug]
     filter_key = report["filter"]
     raw_filter = query.get("filter_id", [""])[0]
     chosen = positive_id(raw_filter, FILTER_LABELS[filter_key].lower()) if raw_filter else None
     requested = positive_id(query.get("page", ["1"])[0], "page number")
-    summary = ""
     with store.read_snapshot(db_path) as connection:
         items = store.selection_options(db_path, keys=(filter_key,), connection=connection)[filter_key]
         if chosen is None and report["required"] and items:
             chosen = items[0][0]
-        if chosen is not None and chosen not in {value for value, _ in items}:
+        if chosen is not None and all(value != chosen for value, _ in items):
             raise ValueError(f'This {FILTER_LABELS[filter_key].lower()} does not exist.')
         all_rows = store.run_report(db_path, slug, chosen, connection=connection)
-        if slug == "stock":
-            summary = database_summary(store.table_counts(db_path, connection=connection),
-                                       store.stats(db_path, connection=connection))
-    page_number = min(requested, max(1, (len(all_rows) + PAGE_SIZE - 1) // PAGE_SIZE))
+    last_page = max(1, (len(all_rows) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page_number = min(requested, last_page)
     start = (page_number - 1) * PAGE_SIZE
     table = result_table(report["columns"], all_rows[start:start + PAGE_SIZE])
     weight_column, weight_label = REPORT_TOTALS[slug]
@@ -197,10 +208,8 @@ def report_page(db_path, slug, query, *, allocation_saved=False):
 <label for="filter">{h(FILTER_LABELS[filter_key])}</label>
 <select id="filter" name="filter_id">{options}</select>
 <button type="submit" class="apply">Apply</button></form>
-{table}{pager(slug, chosen, len(all_rows), page_number)}
-</section><details class="query"><summary>View SQL query</summary>
-<pre><code>{h(report["sql"].strip())}</code></pre></details>
-{summary}</div></main>"""
+{table}{pager(slug, chosen, len(all_rows), page_number, last_page)}
+</section></div></main>"""
     return page(report["title"], content, "reports")
 
 
@@ -385,10 +394,13 @@ class LedgerHandler(BaseHTTPRequestHandler):
             return
         try:
             address = urlsplit(self.path)
-            if address.path == "/":
-                self.redirect("/reports/stock")
-            elif address.path == "/static/ledger.css":
-                self.send_body(STYLESHEET.read_bytes(), "text/css; charset=utf-8")
+            if address.path in {"/", "/community/volunteer", "/community/donate", "/community/resources", "/community/rescue"}:
+                content = ('<main class="shell allocation-page" id="main"><section class="community report-card" id="community">'
+                           '<noscript>Enable JavaScript to choose a role.</noscript></section></main>'
+                           '<script defer src="/static/community.js"></script>')
+                self.send_body(page("Community relief", content, "community"))
+            elif address.path in STATIC_FILES:
+                self.send_body((PROJECT / address.path[1:]).read_bytes(), STATIC_FILES[address.path])
             elif address.path == "/allocations/new":
                 self.send_body(allocation_page(self.db_path, self.form_token))
             elif address.path == "/planner":
@@ -413,6 +425,19 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self.trusted_request():
+            return
+        if self.path == "/community/api":
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if self.headers.get_content_type() != "application/json" or not 0 < size <= 2048:
+                    raise ValueError("Invalid request.")
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid request.")
+                result = coordination.coordinate(data)
+                self.send_body(json.dumps(result), "application/json")
+            except (ValueError, KeyError, TypeError) as exc:
+                self.send_body(str(exc), "text/plain", status=400)
             return
         if self.path not in {"/allocations", "/planner/preview", "/planner/save"}:
             self.issue("Page unavailable", "Choose a report to continue.", 404)
@@ -475,7 +500,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Start the Relief Resource Ledger local web app.")
+    parser = argparse.ArgumentParser(description="Start the A.T.L.A.S. local web app.")
     parser.add_argument("--db", type=Path, default=PROJECT / "data" / "relief.sqlite",
                         help="Database file to create from database.sql or reopen.")
     parser.add_argument("--port", default=8000, type=int, help="Local HTTP port (default 8000).")
@@ -488,7 +513,7 @@ def main():
         handler = partial(LedgerHandler, db_path=args.db, form_token=secrets.token_urlsafe(32))
         server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
     except (OSError, sqlite3.Error, ValueError) as exc:
-        parser.exit(1, f"Could not start Relief Resource Ledger: {exc}\n")
+        parser.exit(1, f"Could not start A.T.L.A.S.: {exc}\n")
     with server:
         print(f"Open http://127.0.0.1:{server.server_port} in your browser.", flush=True)
         print("Press Ctrl+C to stop.", flush=True)

@@ -8,7 +8,7 @@ def proportional(weights, pounds):
         return list(weights)
     shares = [divmod(weight * pounds, total) for weight in weights]
     result = [whole for whole, _ in shares]
-    order = sorted(range(len(shares)), key=lambda index: (-shares[index][1], index))
+    order = sorted(range(len(shares)), key=lambda index: shares[index][1], reverse=True)
     for index in order[:pounds - sum(result)]:
         result[index] += 1
     return result

@@ -1,4 +1,4 @@
-"""SQLite data access for Relief Resource Ledger. All weights are pounds."""
+"""SQLite data access for A.T.L.A.S. All weights are pounds."""
 
 import re
 import sqlite3

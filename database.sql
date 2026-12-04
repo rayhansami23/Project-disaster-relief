@@ -1,4 +1,4 @@
--- Relief Resource Ledger • SQLite schema and fictional autumn 2026 demonstration data.
+-- A.T.L.A.S. • SQLite schema and fictional autumn 2026 demonstration data.
 -- The application loads this export in a single transaction on first launch.
 PRAGMA foreign_keys = ON;
 

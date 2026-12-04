@@ -34,17 +34,7 @@ def check(address):
     ]:
         code, text = get("/reports/" + slug)
         assert code == 200 and title in text and f"<strong>{weight}<small>" in text, slug
-        assert ":filter_id" in text and 'id="results"' in text
-        assert ('<summary>Database summary</summary>' in text) == (slug == "stock")
-        if slug == "stock":
-            summary = text.split('<summary>Database summary</summary>', 1)[1].split('</details>', 1)[0]
-            counts = re.findall(r'<th scope="row">([^<]+)</th><td class="numeric">(\d+)</td>', summary)
-            expected = dict(warehouses=10, supply_types=10, inventory_items=15, receipts=22,
-                            partners=10, deliveries=16, allocations=36)
-            assert [(key, int(n)) for key, n in counts] == list(expected.items())
-            assert re.findall(r'<dt>([^<]+)</dt><dd>([\d,]+) lb</dd>', summary) == [
-                ("Received", "2,495"), ("Allocated", "2,275"), ("Available", "220")]
-            print("Passed live summary for all seven tables and three aggregate weights")
+        assert 'id="results"' in text and "View SQL query" not in text and "Database summary" not in text
         print("Passed", title, weight)
     code, first = get("/reports/warehouses?filter_id=10")
     assert code == 200 and "Meadow Lane" in first and "<strong>0<small>" in first
@@ -84,9 +74,6 @@ def check(address):
     assert "Allocation recorded" in success and "<strong>10<small>" in success
     stock = get("/reports/stock")[1]
     assert "<strong>210<small>" in stock
-    assert '<th scope="row">allocations</th><td class="numeric">37</td>' in stock
-    assert "<dt>Allocated</dt><dd>2,285 lb</dd>" in stock
-    assert "<dt>Available</dt><dd>210 lb</dd>" in stock
     trace = get("/reports/trace?filter_id=22")[1]
     assert "<td class=\"row-label\">D-016</td>" in trace and "Fairview Shelter" in trace
     print("Passed filtering, empty warehouse, pagination, validation, duplicate write, stock and manifest")
